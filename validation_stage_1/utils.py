@@ -2,7 +2,6 @@ import pandas as pd
 import requests
 import json
 import os
-from any_llm import completion
 
 
 def load_test_batterie(file_path='Testbatterie_FRAG_Rel&Val.xlsx'):
@@ -41,11 +40,13 @@ def search_frag_documents(query, base_url="http://change.dh.unibe.ch", n_results
     except json.JSONDecodeError:
         raise ValueError("Invalid JSON response from API")
 
-def query_frag_api(prompt, base_url="http://change.dh.unibe.ch", n_results=5):
+def query_frag_api(prompt, base_url="http://change.dh.unibe.ch", n_results=5,
+                   query_augmentation=False):
     api_url = f"{base_url}/api/chat/"
     payload = {
         "query": prompt.strip(),
-        "n_results": n_results
+        "n_results": n_results,
+        "query_augmentation": query_augmentation
     }
     headers = {
         "Content-Type": "application/json",
@@ -74,6 +75,10 @@ def query_frag_api(prompt, base_url="http://change.dh.unibe.ch", n_results=5):
 
 
 def query_anyllm(prompt, llm):
+    # any_llm is imported lazily so the helpers above (load_test_batterie,
+    # query_frag_api, search_frag_documents) can be used without any_llm
+    # installed (e.g. when importing this module from other scripts).
+    from any_llm import completion
     
     if llm == "gpt5":
         anyllm_config = {'provider': 'openai', 'model': 'gpt-5', 'api_key': os.getenv('OPENAI_API_KEY')}

@@ -27,8 +27,8 @@ our education dataset and generates a question about it. We sample larger chunks
 per chunk - ingestion was 20 sentences - 3 overlap) to get more context.
 We do NOT export a document reference: matching a retrieved source back to the original will be done
 by text overlap against the stored chunk (the `relevant_sentence` column), not by document id.
-TODO: run the synthetic data script to make a few hundred samples.
-TODO: make sure synthetic questions are the right level of specificity (currently a bit vague). Maybe add context of the books. -seems better with qwen3.8
+DONE: run the synthetic data script to make ~4000 samples.
+DONE: make sure synthetic questions are the right level of specificity (currently a bit vague). Maybe add context of the books. -seems better with qwen3.8
 
 ### II.B. Evaluate search on synthetic data
 
@@ -40,7 +40,7 @@ synthetic data, we match by text overlap between each retrieved source and the o
 We'll made a distribution plot of overlap between retrieved and original, then chose the threshold for when overlap counts as the same document (50% seems a good split).
 We should measure top-1, top-5 and top-10 matches. We will run this with various fine-tuned and 
 non-fine-tuned models.
-TODO: Run script with various embedding models loaded, finetuned vs non-finetuned - deduct which to use for human eval.
+DONE: Run script with various embedding models loaded, finetuned vs non-finetuned - deduct which to use for human eval. -> MiniLM at scale = 0.1
 See progress in `Models_and_db_state.md`.
 
 ## III. Qualitative evaluation
