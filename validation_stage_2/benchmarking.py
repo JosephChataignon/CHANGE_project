@@ -45,7 +45,7 @@ from tqdm import tqdm
 # 'relevant_sentence'. Change to the actual path once the synthetic data is generated.
 SYNTHETIC_DATA_PATH = "/mnt/wbkolleg_dh_1/Projekt_Change_LLM/Eduscience_data/SyntheticQA/synthetic_data_qwen3-8-oct14.csv"
 
-QUERY_AUGMENTATION = True # "True" or "False" (whether to use FRAG's query augmentation or not)
+QUERY_AUGMENTATION = False # "True" or "False" (whether to use FRAG's query augmentation or not)
 TOP_KS = (1, 5, 10)   # ranks at which we measure hits
 N_RESULTS = max(TOP_KS)  # number of sources to request (>= max(TOP_KS))
 
