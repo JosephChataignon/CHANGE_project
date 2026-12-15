@@ -44,7 +44,11 @@ DONE: run the synthetic data script to make a few hundred samples. (done in roun
 
 ### II.B. Evaluate search on synthetic data
 
-Use the script `benchmarking.py` from round 2.
+Use the script `benchmarking.py` from validation_stage_3 (which reuses `benchmarking.py` from round 2).
+Unlike round 2, the embedding model and vector database are now selected through the API call
+(`embedding_model`, `vector_db_path`, `vector_db_collection`), so no server-side configuration change is
+needed between runs: pass a list of configurations (see `runs.example.json`) and the script runs the
+benchmark on each, one output directory per configuration (`result-<label>/`).
 We take the synthetic question-document pairs, and submit the question to the FRAG search API.
 We then check whether the original chunk is among the retrieved sources, and at which rank. Because
 the documents returned by FRAG may be chunked differently from how we chunked them when generating
@@ -53,7 +57,8 @@ synthetic data, we match by text overlap between each retrieved source and the o
 We chose 0.5 as the threshold for when overlap counts as the same document.
 We should measure top-1, top-5 and top-10 matches. We will run this with various fine-tuned and 
 non-fine-tuned models.
-TODO: Run script with various embedding models loaded, finetuned vs non-finetuned - deduct which to use for human eval.
+TODO: Fill in the configurations in `runs.example.json` (fine-tuned and non-fine-tuned models with their
+vector databases) and run the benchmark on them - deduct which to use for human eval.
 
 ## III. Qualitative evaluation
 

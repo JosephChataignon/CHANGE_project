@@ -78,10 +78,20 @@ def overlap_score(original, retrieved):
 
 # ############################ Evaluation ############################
 
-def evaluate_pair(query, relevant_sentence):
-    """Run one synthetic pair through the search API. Returns per-rank overlaps."""
-    response = requests.post("http://change.dh.unibe.ch/api/search/", 
-                             json={"query": query, "n_results": N_RESULTS, "query_augmentation": QUERY_AUGMENTATION},
+def evaluate_pair(query, relevant_sentence, extra_payload=None):
+    """Run one synthetic pair through the search API. Returns per-rank overlaps.
+
+    extra_payload: additional API parameters (e.g. embedding_model, vector_db_path,
+    vector_db_collection) forwarded as-is in the request. Used by validation
+    stage 3 to select the embedding model and vector database per run; None
+    keeps the server-side defaults (round 2 behaviour).
+    """
+    payload = {"query": query, "n_results": N_RESULTS,
+               "query_augmentation": QUERY_AUGMENTATION}
+    if extra_payload:
+        payload.update(extra_payload)
+    response = requests.post("http://change.dh.unibe.ch/api/search/",
+                             json=payload,
                              timeout=120).json()
     retrieved_texts = [doc["content"] for doc in response["documents"]]
     return [overlap_score(relevant_sentence, text) for text in retrieved_texts]
@@ -127,28 +137,40 @@ def make_overlap_distribution_plot(results, output_path):
 
 # ############################ Main ############################
 
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s : %(message)s")
-    ## Load arguments
-    output_dir = sys.argv[1] if len(sys.argv) > 1 else "."
-    n_samples = int(sys.argv[2]) if len(sys.argv) > 2 else None
-
-    ## Load the synthetic data
-    with open(SYNTHETIC_DATA_PATH, newline="") as f:
+def load_synthetic_data(path=SYNTHETIC_DATA_PATH, n_samples=None):
+    """Load the synthetic (query, relevant_sentence) pairs produced by
+    synthetic_data_gen.py. Limited to the first n_samples pairs if given."""
+    with open(path, newline="") as f:
         reader = csv.DictReader(f)
         assert reader.fieldnames == ["query", "relevant_sentence"], \
-            f"Unexpected columns in {SYNTHETIC_DATA_PATH}: {reader.fieldnames}"
+            f"Unexpected columns in {path}: {reader.fieldnames}"
         pairs = [(row["query"], row["relevant_sentence"]) for row in reader]
-    if n_samples: # limit to requested number of samples if specified
+    if n_samples:  # limit to requested number of samples if specified
         pairs = pairs[:n_samples]
-    logging.info(f"Loaded {len(pairs)} synthetic question-document pairs")
+    return pairs
+
+
+def run_benchmark(pairs, output_dir, extra_payload=None):
+    """Evaluate all pairs against the search API and write all outputs
+    (results.csv, overlap_distribution.png, summary.json, report.txt)
+    to output_dir.
+
+    pairs: (query, relevant_sentence) tuples, as returned by load_synthetic_data().
+    extra_payload: additional parameters forwarded as-is in every API request.
+        Validation stage 3 uses this to select the embedding model and vector
+        database per run (embedding_model, vector_db_path, vector_db_collection);
+        None keeps the server-side defaults (round 2 behaviour).
+    Returns the summary dict (also written to output_dir/summary.json).
+    """
+    os.makedirs(output_dir, exist_ok=True)
+    logging.info(f"Running benchmark on {len(pairs)} pairs, output to: {output_dir}")
 
     ## Run the benchmark
     results, queries, sentences = [], [], []
     n_errors = 0
     for query, sentence in tqdm(pairs, desc="Evaluating queries"):
         try:
-            results.append(evaluate_pair(query, sentence))
+            results.append(evaluate_pair(query, sentence, extra_payload))
         except Exception as e:  # bad response for this query: log, skip, keep going
             n_errors += 1
             logging.warning(f"Skipping query '{query[:50]}...': {e}")
@@ -156,6 +178,10 @@ if __name__ == "__main__":
             queries.append(query)
             sentences.append(sentence)
     logging.info(f"Evaluated {len(results)} queries ({n_errors} skipped due to errors)")
+
+    if not results:  # e.g. unreachable API or invalid model/db: fail with a clear message
+        raise RuntimeError(f"No query could be evaluated ({n_errors} failed). Check the "
+                           f"API and the run configuration: {extra_payload}")
 
     ## Per-query results
     results_path = os.path.join(output_dir, "results.csv")
@@ -178,6 +204,7 @@ if __name__ == "__main__":
         "n_queries_failed": n_errors,
         "ngram_size": NGRAM_SIZE,
         "overlap_metric": "max directional word n-gram containment",
+        "api_extra_payload": extra_payload,
         "hit_rates_by_threshold": threshold_table,
         "hit_rates_default_threshold": {"threshold": DEFAULT_THRESHOLD,
                                         **compute_hit_rates(results, DEFAULT_THRESHOLD)},
@@ -193,6 +220,7 @@ if __name__ == "__main__":
         f.write("FRAG search benchmark\n")
         f.write(f"=====================\n\n")
         f.write(f"Timestamp: {summary['timestamp']}\n")
+        f.write(f"API parameters: {extra_payload or 'server defaults'}\n")
         f.write(f"Queries evaluated: {len(results)} ({n_errors} skipped due to errors)\n\n")
         f.write("Hit rates by overlap threshold (use this to choose the threshold "
                 "for 'same document'):\n")
@@ -204,3 +232,16 @@ if __name__ == "__main__":
         for k in TOP_KS:
             f.write(f"  top_{k}: {summary['hit_rates_default_threshold'][f'top_{k}']:.3f}\n")
     logging.info(f"Report saved to: {report_path}")
+    return summary
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s : %(message)s")
+    ## Load arguments
+    output_dir = sys.argv[1] if len(sys.argv) > 1 else "."
+    n_samples = int(sys.argv[2]) if len(sys.argv) > 2 else None
+
+    ## Load the synthetic data and run the benchmark
+    pairs = load_synthetic_data(n_samples=n_samples)
+    logging.info(f"Loaded {len(pairs)} synthetic question-document pairs")
+    run_benchmark(pairs, output_dir)

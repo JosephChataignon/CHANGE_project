@@ -1,0 +1,14 @@
+[
+    {
+        "label": "MiniLM-0.0001-FT",
+        "embedding_model": "/home/change/finetuned-models/sentence-transformers-all-MiniLM-L6-v2_finetuned-on_education-scale0.0001_2026-02-27 12:00:13.175118",
+        "vector_db_path": "data/eduscience_data_2026-04-15_13-30-01__home_change_finetuned-models_sentence-transformers-all-MiniLM-L6-v2_finetuned-on_education-scale0.0001_2026-02-27_12:00:13.175118.db",
+        "vector_db_collection": "documents"
+    },
+    {
+        "label": "MiniLM-nonFT",
+        "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+        "vector_db_path": "data/eduscience_data_....db",
+        "vector_db_collection": "documents"
+    }
+]

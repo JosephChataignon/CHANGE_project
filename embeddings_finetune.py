@@ -203,6 +203,7 @@ trainer = SentenceTransformerTrainer(
     eval_dataset=eval_subset,
     loss=loss,
     evaluator=partial_dev_evaluator,
+    callbacks=[tensorboard_callback],
 )
 
 logging.info(f"CUDA available: {torch.cuda.is_available()}")
