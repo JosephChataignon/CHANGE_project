@@ -201,7 +201,7 @@ if __name__ == "__main__":
     logging.info(f"Generated {len(synthetic_data)} out of {size} synthetic data samples (difference is due to filtering incorrect samples)")
     
     # Save to csv in (query, relevant_sentence) format
-    filepath = "validation_stage_3/"+save_path_name+".csv"
+    filepath = save_path_name
     with open(filepath, 'w', newline='') as f:
         writer = csv.writer(f)
         writer.writerow(['query', 'relevant_sentence'])
