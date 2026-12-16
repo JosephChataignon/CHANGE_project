@@ -168,7 +168,7 @@ if __name__ == "__main__":
     ## Load arguments
     try:
         size = int(sys.argv[1]) 
-        filename = str(sys.argv[2])
+        save_path_name = str(sys.argv[2])
         # number of parallel workers (each runs 3 LLM calls per sample); default 4
         workers = int(sys.argv[3]) if len(sys.argv) > 3 else 4
     except (IndexError, ValueError):
@@ -201,7 +201,7 @@ if __name__ == "__main__":
     logging.info(f"Generated {len(synthetic_data)} out of {size} synthetic data samples (difference is due to filtering incorrect samples)")
     
     # Save to csv in (query, relevant_sentence) format
-    filepath = "validation_stage_2/"+filename+".csv"
+    filepath = "validation_stage_3/"+save_path_name+".csv"
     with open(filepath, 'w', newline='') as f:
         writer = csv.writer(f)
         writer.writerow(['query', 'relevant_sentence'])
