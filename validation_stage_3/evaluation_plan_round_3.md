@@ -22,13 +22,19 @@ by experts of the field
 The code for synthetic data generation is ready, in `synthetic_data_gen.py`. It takes a document from
 our education dataset and generates a question about it. We sample chunks the same way as the ingestion 
 process did (20 sentences - 3 overlap) to get more context.
-TODO: chose number of samples: 100k, 1M ?
+target ~100k pairs. 
+Option: HOLDOUT_CSV in .env -> chunks overlapping the benchmark evaluation set (round 2) are dropped BEFORE the LLM pipeline (the overlap check costs seconds; the LLM calls cost ~20s per sample).
 TODO: generate data
 
 ## I.B. Fine-tune models
 
-TODO: chose models to fine-tune, chose scale factors (can we just display loss during training and save checkpoints?)
-TODO: adapt code to load our synthetic data
+Model to fine-tune: MiniLM
+Scale sweep (5k / 25k / 100k) from a SINGLE training run per model: one epoch over the full
+synthetic dataset, the model is saved when 5k / 25k / min(100k, available) training pairs have
+been seen (checkpoints).
+DONE: adapt code to load our synthetic data
+New .env knobs: TRAIN_BATCH_SIZE (number of in-batch negatives - keep as large as VRAM allows),
+MAX_SEQ_LENGTH (chunks are long, default 256).
 
 ## II. Quantitative evaluation
 

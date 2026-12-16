@@ -1,5 +1,6 @@
 
-import sys, logging, csv, tqdm
+import sys, logging, csv, re, tqdm, threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from dotenv import dotenv_values
 from any_llm import AnyLLM
@@ -26,6 +27,15 @@ def _initialize_llm():
     
     llm = AnyLLM.create(provider, api_key=api_key, api_base=api_base)
     return llm
+
+# One LLM client per worker thread: clients are cheap, and this avoids any
+# shared-state issue when processing samples in parallel.
+_thread_local = threading.local()
+
+def _get_llm():
+    if getattr(_thread_local, 'llm', None) is None:
+        _thread_local.llm = _initialize_llm()
+    return _thread_local.llm
 
 def _call_to_LLM(llm, prompt):
     model_name = config.get('llm_model')
@@ -77,21 +87,79 @@ def generate_query(llm, sample):
         logging.warning("Could not parse QUERY tags from LLM response, skipping this sample")
         return None
 
-def generate_synthetic_data(size):
-    # 1. Load samples and initialize LLM
-    logging.info("starting to load text samples")
-    samples = load_samples(size)
-    llm = _initialize_llm()
-    # 2. Filter samples
-    filtered_samples = [sample for sample in samples if filter_sample(llm, sample)]
-    # 3. Generate queries
-    data = []
-    for sample in tqdm.tqdm(filtered_samples, desc="Generating samples"):
-        query = generate_query(llm, sample)
-        if query and len(query) > 10:
-            if filter_queries(llm, query, sample):
-                data.append((query, sample))
+def _word_ngrams(text, n=5):
+    """Same word n-gram sets as the benchmarking scripts (overlap metric)."""
+    tokens = re.findall(r"\w+", text.lower(), re.UNICODE)
+    return {tuple(tokens[i:i + n]) for i in range(len(tokens) - n + 1)}
 
+def load_holdout_grams(holdout_csv, n=5):
+    """Precompute the word n-gram set of all holdout evaluation chunks.
+
+    The benchmark evaluation set (validation rounds 2 and 3) is generated from
+    the same corpus as this training data: chunks overlapping it must be
+    excluded, so that models fine-tuned on this data are never evaluated on
+    chunks they trained on. Same overlap metric as the benchmarking scripts:
+    word n-gram containment.
+    """
+    with open(holdout_csv, newline='') as f:
+        holdout_chunks = [row['relevant_sentence'] for row in csv.DictReader(f)]
+    holdout_grams = set()
+    for chunk in holdout_chunks:
+        holdout_grams |= _word_ngrams(chunk, n)
+    logging.info(f'Holdout: {len(holdout_chunks)} chunks from {holdout_csv}, '
+                 f'{len(holdout_grams)} distinct {n}-grams')
+    return holdout_grams
+
+def is_in_holdout(chunk, holdout_grams, containment_threshold=0.5):
+    """True if the chunk overlaps the holdout set enough to count as the same
+    document (same threshold as the benchmarking scripts)."""
+    grams = _word_ngrams(chunk)
+    return bool(grams) and len(grams & holdout_grams) / len(grams) >= containment_threshold
+
+def process_sample(sample):
+    """Full generation pipeline for one sample: relevance filter, question
+    generation, answerability check. Runs entirely inside one worker thread,
+    so samples can be processed in parallel (3 LLM calls per sample)."""
+    llm = _get_llm()
+    if not filter_sample(llm, sample):
+        return None
+    query = generate_query(llm, sample)
+    if query is None or len(query) <= 10:
+        return None
+    if not filter_queries(llm, query, sample):
+        return None
+    return (query, sample)
+
+def generate_synthetic_data(size, workers=1, holdout_grams=None):
+    logging.info("starting to load text samples")
+    if holdout_grams is not None:
+        samples = load_samples(size + max(1000, size // 20))
+        n_loaded = len(samples)
+        samples = [s for s in samples if not is_in_holdout(s, holdout_grams)]
+        logging.info(f'Holdout pre-filter: dropped {n_loaded - len(samples)} of {n_loaded} '
+                     f'chunks overlapping the evaluation set')
+        samples = samples[:size]
+        logging.info(f'{len(samples)} chunks will go through the LLM pipeline')
+    else:
+        samples = load_samples(size)
+    data = []
+    if workers <= 1: # sequential processing
+        for sample in tqdm.tqdm(samples, desc="Generating samples"):
+            result = process_sample(sample)
+            if result is not None:
+                data.append(result)
+    else: # parallel processing: 
+        logging.info(f"Generating samples with {workers} parallel workers")
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(process_sample, sample) for sample in samples]
+            for future in tqdm.tqdm(as_completed(futures), total=len(futures), desc="Generating samples"):
+                try:
+                    result = future.result()
+                except Exception as e:
+                    logging.warning(f"Worker failed on a sample, skipping it: {e}")
+                    continue
+                if result is not None:
+                    data.append(result)
     return data
 
 
@@ -101,8 +169,10 @@ if __name__ == "__main__":
     try:
         size = int(sys.argv[1]) 
         filename = str(sys.argv[2])
+        # number of parallel workers (each runs 3 LLM calls per sample); default 4
+        workers = int(sys.argv[3]) if len(sys.argv) > 3 else 4
     except (IndexError, ValueError):
-        print("Usage: python script.py <size> <filename>")
+        print("Usage: python script.py <size> <filename> [n_workers]")
         sys.exit(1)
     ## Load environment variables
     env_file = '.env' # for interactive sessions change to the correct path
@@ -115,9 +185,18 @@ if __name__ == "__main__":
     root_logger = logging.getLogger()
     setup_logging(config, root_logger)
     
+    # Optional holdout: chunks overlapping the benchmark evaluation set
+    # (HOLDOUT_CSV in .env) are excluded BEFORE generation, so models fine-tuned
+    # on this data are never evaluated on chunks they trained on.
+    holdout_csv = (config.get('HOLDOUT_CSV') or '').strip()
+    holdout_grams = None
+    if holdout_csv:
+        logging.info(f"Excluding chunks overlapping the holdout evaluation set: {holdout_csv}")
+        holdout_grams = load_holdout_grams(holdout_csv)
+
     # Generate synthetic data
-    logging.info(f"Starting generation of {size} synthetic data samples...")
-    synthetic_data = generate_synthetic_data(size)
+    logging.info(f"Starting generation of {size} synthetic data samples with {workers} workers...")
+    synthetic_data = generate_synthetic_data(size, workers, holdout_grams)
     logging.info(f"Finished generation of synthetic data samples in {datetime.now() - start_time}.")
     logging.info(f"Generated {len(synthetic_data)} out of {size} synthetic data samples (difference is due to filtering incorrect samples)")
     
