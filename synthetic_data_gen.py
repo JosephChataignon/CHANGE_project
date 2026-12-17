@@ -1,5 +1,5 @@
 
-import sys, logging, csv, re, tqdm, threading
+import sys, logging, csv, os, re, tqdm, threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from dotenv import dotenv_values
@@ -94,12 +94,7 @@ def _word_ngrams(text, n=5):
 
 def load_holdout_grams(holdout_csv, n=5):
     """Precompute the word n-gram set of all holdout evaluation chunks.
-
-    The benchmark evaluation set (validation rounds 2 and 3) is generated from
-    the same corpus as this training data: chunks overlapping it must be
-    excluded, so that models fine-tuned on this data are never evaluated on
-    chunks they trained on. Same overlap metric as the benchmarking scripts:
-    word n-gram containment.
+    Same method as benchmarking.py
     """
     with open(holdout_csv, newline='') as f:
         holdout_chunks = [row['relevant_sentence'] for row in csv.DictReader(f)]
@@ -130,25 +125,13 @@ def process_sample(sample):
         return None
     return (query, sample)
 
-def generate_synthetic_data(size, workers=1, holdout_grams=None):
-    logging.info("starting to load text samples")
-    if holdout_grams is not None:
-        samples = load_samples(size + max(1000, size // 20))
-        n_loaded = len(samples)
-        samples = [s for s in samples if not is_in_holdout(s, holdout_grams)]
-        logging.info(f'Holdout pre-filter: dropped {n_loaded - len(samples)} of {n_loaded} '
-                     f'chunks overlapping the evaluation set')
-        samples = samples[:size]
-        logging.info(f'{len(samples)} chunks will go through the LLM pipeline')
-    else:
-        samples = load_samples(size)
-    data = []
+def run_llm_pipeline(samples, workers):
+    """Run the LLM pipeline (filter -> generate -> verify) over the chunks,
+    yielding successful (query, chunk) pairs."""
     if workers <= 1: # sequential processing
         for sample in tqdm.tqdm(samples, desc="Generating samples"):
-            result = process_sample(sample)
-            if result is not None:
-                data.append(result)
-    else: # parallel processing: 
+            yield process_sample(sample)
+    else: # parallel processing, one pipeline per worker thread
         logging.info(f"Generating samples with {workers} parallel workers")
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = [executor.submit(process_sample, sample) for sample in samples]
@@ -158,9 +141,43 @@ def generate_synthetic_data(size, workers=1, holdout_grams=None):
                 except Exception as e:
                     logging.warning(f"Worker failed on a sample, skipping it: {e}")
                     continue
-                if result is not None:
-                    data.append(result)
-    return data
+                yield result
+
+def generate_synthetic_data(target_pairs, workers=1, holdout_grams=None,
+                             existing_pairs=None, on_new_pair=None):
+    """Generate (query, chunk) pairs.
+    Chunks overlapping the holdout set are dropped before the LLM calls.
+    """
+    pairs = list(existing_pairs or [])
+    seen = set(pairs)
+    while len(pairs) < target_pairs:
+        remaining = target_pairs - len(pairs)
+        attempts = int(remaining * 1.25) + 100 # estimated 20% samples don't pass filters
+        if holdout_grams is not None:
+            samples = load_samples(attempts + max(1000, attempts // 20))
+            n_loaded = len(samples)
+            samples = [s for s in samples if not is_in_holdout(s, holdout_grams)]
+            logging.info(f'Holdout pre-filter: dropped {n_loaded - len(samples)} of {n_loaded} ')
+        else:
+            samples = load_samples(attempts)
+
+        n_new = 0
+        for result in run_llm_pipeline(samples, workers):
+            if result is None:
+                continue  # LLM call failed or the sample was filtered out
+            if len(pairs) >= target_pairs:
+                continue  # batch overshoot: discard extra pairs
+            if result in seen:
+                continue  # duplicate pair
+            pairs.append(result)
+            seen.add(result)
+            n_new += 1
+            if on_new_pair is not None:
+                on_new_pair(result)
+        logging.info(f'Batch done: {n_new} new pairs (dataset now holds {len(pairs)}/{target_pairs})')
+        if n_new == 0:
+            logging.warning('A full batch produced no new pairs, LLM server might be down')
+    return pairs
 
 
 
@@ -194,17 +211,26 @@ if __name__ == "__main__":
         logging.info(f"Excluding chunks overlapping the holdout evaluation set: {holdout_csv}")
         holdout_grams = load_holdout_grams(holdout_csv)
 
-    # Generate synthetic data
-    logging.info(f"Starting generation of {size} synthetic data samples with {workers} workers...")
-    synthetic_data = generate_synthetic_data(size, workers, holdout_grams)
-    logging.info(f"Finished generation of synthetic data samples in {datetime.now() - start_time}.")
-    logging.info(f"Generated {len(synthetic_data)} out of {size} synthetic data samples (difference is due to filtering incorrect samples)")
-    
-    # Save to csv in (query, relevant_sentence) format
+    # resume from existing CSV in case of training interruption
     filepath = save_path_name
-    with open(filepath, 'w', newline='') as f:
+    existing_pairs = []
+    if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
+        with open(filepath, newline='') as f:
+            reader = csv.DictReader(f)
+            existing_pairs = [(row['query'], row['relevant_sentence']) for row in reader]
+        existing_pairs = list(dict.fromkeys(existing_pairs))  # drop duplicates, keep order
+        logging.info(f"Resume: {len(existing_pairs)} pairs already in {filepath}")
+
+    # Generate synthetic data, saving each new pair to the CSV as it is produced
+    logging.info(f"Generating up to {size} pairs ({len(existing_pairs)} already present) with {workers} workers...")
+    need_header = not (os.path.exists(filepath) and os.path.getsize(filepath) > 0)
+    with open(filepath, 'a', newline='') as f:
         writer = csv.writer(f)
-        writer.writerow(['query', 'relevant_sentence'])
-        for query, sentence in synthetic_data:
-            writer.writerow([query, sentence]) 
-    logging.info("Saved synthetic data to csv file: " + filepath)
+        if need_header:
+            writer.writerow(['query', 'relevant_sentence'])
+        def save_pair(pair):
+            writer.writerow(pair)
+            f.flush()
+        synthetic_data = generate_synthetic_data(size, workers, holdout_grams,existing_pairs, on_new_pair=save_pair)
+    logging.info(f"Finished generation in {datetime.now() - start_time}.")
+    logging.info(f"The dataset now holds {len(synthetic_data)} pairs (target {size}) in: {filepath}")
